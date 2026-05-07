@@ -1,156 +1,140 @@
 #!/bin/bash
 
 # ==============================================================================
-# Complete X-UI Installation & Configuration Script
-# Author: Automated
-# Description: Updates system, installs X-UI, and configures a default VLESS inbound on 0.0.0.0:10808
+# Fully Automatic X-UI Installer (Bypasses Iran Firewall)
 # ==============================================================================
 
-# Color codes for better readability
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 
 echo -e "${BLUE}================================================${NC}"
-echo -e "${BLUE}   Complete X-UI Installation & Fix Script      ${NC}"
+echo -e "${BLUE}   Fully Automatic X-UI Installer              ${NC}"
 echo -e "${BLUE}================================================${NC}"
 
-# 1. Update System and Install Dependencies
-echo -e "${GREEN}[1/6] Updating system and installing dependencies...${NC}"
+# 1. Fix DNS to bypass filtering (CRITICAL STEP)
+echo -e "${GREEN}[1/7] Fixing DNS to bypass firewall...${NC}"
+echo "nameserver 8.8.8.8" > /etc/resolv.conf
+echo "nameserver 1.1.1.1" >> /etc/resolv.conf
+echo "nameserver 4.2.2.4" >> /etc/resolv.conf
+echo -e "${GREEN}DNS fixed.${NC}"
+
+# 2. Update System
+echo -e "${GREEN}[2/7] Updating system...${NC}"
 apt-get update -y
 apt-get upgrade -y
 apt-get install -y curl wget unzip socat jq net-tools
 
-# 2. Remove Existing X-UI/Xray Installation (Clean Slate)
-echo -e "${GREEN}[2/6] Removing any existing X-UI or Xray installations...${NC}"
-if command -v x-ui &> /dev/null; then
-    bash <(curl -Ls https://raw.githubusercontent.com/mhsanaei/panel/master/install.sh) remove -y
-    sleep 2
-fi
+# 3. Download X-UI Binary
+echo -e "${GREEN}[3/7] Downloading X-UI binary...${NC}"
+cd /tmp
 
-# 3. Install X-UI
-echo -e "${GREEN}[3/6] Installing latest X-UI...${NC}"
-bash <(curl -Ls https://raw.githubusercontent.com/mhsanaei/panel/master/install.sh)
-sleep 5
-
-# 4. Stop Xray Service
-echo -e "${GREEN}[4/6] Stopping Xray service to apply configuration...${NC}"
-systemctl stop xray 2>/dev/null
-pkill -9 xray 2>/dev/null
-sleep 2
-
-# 5. Locate and Configure Xray
-echo -e "${GREEN}[5/6] Locating configuration and applying settings...${NC}"
-
-CONFIG_FILE=""
-
-# Try to find the config file
-if [ -f "/etc/x-ui/x-ui.json" ]; then
-    CONFIG_FILE="/etc/x-ui/x-ui.json"
+# Try main GitHub link first
+if curl -L -o x-ui.zip https://github.com/mhsanaei/panel/releases/latest/download/x-ui-linux-amd64.zip 2>/dev/null; then
+    echo -e "${GREEN}Downloaded from GitHub.${NC}"
 else
-    # Search for it
-    CONFIG_FILE=$(find / -name "x-ui.json" -type f 2>/dev/null | head -n 1)
+    # Try alternative mirror
+    echo -e "${YELLOW}GitHub failed. Trying alternative...${NC}"
+    curl -L -o x-ui.zip https://ghproxy.com/https://github.com/mhsanaei/panel/releases/latest/download/x-ui-linux-amd64.zip 2>/dev/null
 fi
 
-if [ -z "$CONFIG_FILE" ]; then
-    echo -e "${RED}Error: Could not find x-ui.json. Creating default location...${NC}"
-    mkdir -p /etc/x-ui
-    CONFIG_FILE="/etc/x-ui/x-ui.json"
+# Check if download succeeded
+if [ ! -s x-ui.zip ]; then
+    echo -e "${RED}Download failed. Trying another method...${NC}"
+    wget -O x-ui.zip https://github.com/mhsanaei/panel/releases/latest/download/x-ui-linux-amd64.zip 2>/dev/null
 fi
 
-# Generate a random UUID
+# 4. Remove Old Installation
+echo -e "${GREEN}[4/7] Removing old installation...${NC}"
+pkill -9 x-ui 2>/dev/null
+pkill -9 xray 2>/dev/null
+rm -rf /usr/local/x-ui 2>/dev/null
+rm -f /etc/systemd/system/x-ui.service 2>/dev/null
+systemctl daemon-reload
+
+# 5. Install X-UI
+echo -e "${GREEN}[5/7] Installing X-UI...${NC}"
+mkdir -p /usr/local/x-ui
+mkdir -p /etc/x-ui
+unzip -o x-ui.zip -d /usr/local/x-ui/
+chmod +x /usr/local/x-ui/x-ui
+
+# Create systemd service
+cat > /etc/systemd/system/x-ui.service <<EOF
+[Unit]
+Description=X-UI Panel
+After=network.target
+[Service]
+LimitNOFILE=65535
+ExecStart=/usr/local/x-ui/x-ui
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable x-ui
+systemctl start x-ui
+
+# 6. Configure Inbound
+echo -e "${GREEN}[6/7] Configuring inbound (VLESS on 0.0.0.0:10808)...${NC}"
 UUID=$(cat /proc/sys/kernel/random/uuid)
 
-# Write the new configuration
-# Key changes: listen: "0.0.0.0", port: 10808, protocol: vless
-cat > "$CONFIG_FILE" <<EOF
+cat > /etc/x-ui/x-ui.json <<EOF
 {
-  "log": {
-    "loglevel": "warning"
-  },
+  "log": {"loglevel": "warning"},
   "inbounds": [
     {
       "port": 10808,
       "listen": "0.0.0.0",
       "protocol": "vless",
       "settings": {
-        "clients": [
-          {
-            "id": "${UUID}",
-            "level": 0,
-            "flow": ""
-          }
-        ],
+        "clients": [{"id": "${UUID}", "level": 0, "flow": ""}],
         "decryption": "none",
         "fallbacks": []
       },
       "streamSettings": {
         "network": "tcp",
-        "tcpSettings": {
-          "header": {
-            "type": "none"
-          }
-        }
+        "tcpSettings": {"header": {"type": "none"}}
       },
       "tag": "vless-inbound"
     }
   ],
   "outbounds": [
-    {
-      "protocol": "freedom",
-      "settings": {}
-    },
-    {
-      "protocol": "blackhole",
-      "settings": {},
-      "tag": "blocked"
-    }
+    {"protocol": "freedom", "settings": {}},
+    {"protocol": "blackhole", "settings": {}, "tag": "blocked"}
   ]
 }
 EOF
 
-echo -e "${GREEN}Configuration saved to: $CONFIG_FILE${NC}"
-
-# 6. Restart Xray Service
-echo -e "${GREEN}[6/6] Starting Xray service...${NC}"
-systemctl start xray
-systemctl enable xray
-
-# Wait for service to start
+systemctl restart x-ui
 sleep 3
 
-# Verify Status
+# 7. Verify
+echo -e "${GREEN}[7/7] Verifying installation...${NC}"
 echo -e "${BLUE}================================================${NC}"
-if systemctl is-active --quiet xray; then
-    echo -e "${GREEN}Xray service is running successfully.${NC}"
+
+if systemctl is-active --quiet x-ui; then
+    echo -e "${GREEN}X-UI is running!${NC}"
     
-    # Check if port is open
     if ss -ltnp | grep -q ':10808'; then
-        echo -e "${GREEN}Port 10808 is listening on 0.0.0.0${NC}"
-    else
-        echo -e "${RED}Warning: Port 10808 might not be open. Check firewall.${NC}"
+        echo -e "${GREEN}Port 10808 is open on 0.0.0.0${NC}"
     fi
 
-    # Display Details
-    SERVER_IP=$(curl -s ifconfig.me)
+    SERVER_IP=$(curl -s ifconfig.me 2>/dev/null || echo "YOUR_IP")
     echo -e "${BLUE}================================================${NC}"
     echo -e "${GREEN}Installation Complete!${NC}"
-    echo -e "${BLUE}================================================${NC}"
-    echo -e "${YELLOW}Your VLESS Connection Details:${NC}"
     echo -e "Protocol: VLESS"
-    echo -e "Address: ${SERVER_IP}"
+    echo -e "Address: $SERVER_IP"
     echo -e "Port: 10808"
-    echo -e "ID: ${UUID}"
-    echo -e "Encryption: none"
+    echo -e "ID: $UUID"
     echo -e "Network: TCP"
     echo -e "${BLUE}================================================${NC}"
-    echo -e "${YELLOW}To change settings later, edit: ${CONFIG_FILE}${NC}"
-    echo -e "${YELLOW}Or use the web panel at: http://${SERVER_IP}:54321${NC}"
 else
-    echo -e "${RED}Xray service failed to start. Check logs with: journalctl -u xray -n 20${NC}"
-    exit 1
+    echo -e "${RED}Installation failed. Check: journalctl -u x-ui -n 20${NC}"
 fi
 
 exit 0
