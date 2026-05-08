@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #============================================#
-#  Xray Auto-Installer (Fixed UUID)          #
+#  Xray Auto-Installer (Fixed UUID Gen)       #
 #============================================#
 
 set -euo pipefail
@@ -37,17 +37,65 @@ is_valid_port() {
 }
 
 is_valid_uuid() {
-    [[ "$1" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+    local uuid="$1"
+    # Support both uppercase and lowercase
+    [[ "$uuid" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]
 }
 
+#============================================#
+#  UUID Generation (Robust)                  #
+#============================================#
+
 generate_uuid() {
+    local uuid=""
+
+    # Method 1: uuidgen
     if has uuidgen; then
-        uuidgen | tr '[:upper:]' '[:lower:]'
-    elif [[ -r /proc/sys/kernel/random/uuid ]]; then
-        cat /proc/sys/kernel/random/uuid
-    else
-        python3 -c "import uuid; print(uuid.uuid4())"
+        uuid=$(uuidgen 2>/dev/null) && {
+            echo "$uuid" | tr '[:upper:]' '[:lower:]'
+            return 0
+        }
     fi
+
+    # Method 2: /proc/sys/kernel/random/uuid
+    if [[ -r /proc/sys/kernel/random/uuid ]]; then
+        uuid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null) && {
+            echo "$uuid"
+            return 0
+        }
+    fi
+
+    # Method 3: OpenSSL
+    if has openssl; then
+        uuid=$(openssl rand -hex 16 | sed 's/\(........\)\(....\)\(....\)\(....\)\(............\)/\<1\>-\<2\>-\<3\>-\<4\>-\<5\>/' 2>/dev/null) && {
+            echo "$uuid"
+            return 0
+        }
+    fi
+
+    # Method 4: Python
+    if has python3; then
+        uuid=$(python3 -c "import uuid; print(uuid.uuid4())" 2>/dev/null) && {
+            echo "$uuid"
+            return 0
+        }
+    fi
+
+    # Method 5: Node.js
+    if has node; then
+        uuid=$(node -e "console.log(require('crypto').randomUUID())" 2>/dev/null) && {
+            echo "$uuid"
+            return 0
+        }
+    fi
+
+    # Method 6: dd + md5sum as last resort
+    uuid=$(dd if=/dev/urandom bs=1 count=16 2>/dev/null | md5sum | cut -d' ' -f1 | sed 's/\(........\)\(....\)\(....\)\(....\)\(............\)/\<1\>-\<2\>-\<3\>-\<4\>-\<5\>/' 2>/dev/null) && {
+        echo "$uuid"
+        return 0
+    }
+
+    return 1
 }
 
 #============================================#
@@ -71,11 +119,12 @@ prompt() {
 
 prompt_uuid() {
     local value=""
-    read -rp "$(echo -e "${BLU}UUID (Enter for auto-generate)${NC}: ")" value || true
+    read -rp "$(echo -e "${BLU}UUID (Press Enter for auto-generate)${NC}: ")" value || true
 
     if [[ -z "$value" ]]; then
-        value="$(generate_uuid)"
-        log_info "Auto-generated UUID: ${value}"
+        log_info "Generating UUID..."
+        value="$(generate_uuid)" || die "Failed to generate UUID"
+        log_info "Generated UUID: ${value}"
     fi
 
     echo "$value"
@@ -109,7 +158,7 @@ install_dependencies() {
 
     local pkgs=(
         curl wget jq unzip ufw ca-certificates
-        openssl systemd certbot python3-minimal
+        openssl systemd certbot python3-minimal uuid-runtime
     )
 
     apt-get update -y
@@ -221,7 +270,7 @@ obtain_letsencrypt_cert() {
 
     if [[ -s "$cert_file" && -s "$key_file" ]]; then
         log_info "Let's Encrypt certificate already exists."
-        echo "${cert_file}|${key_path}"
+        echo "${cert_file}|${key_file}"
         return 0
     fi
 
