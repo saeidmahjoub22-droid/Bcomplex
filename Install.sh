@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #============================================#
-#  Xray Auto-Installer (Optimized Version)   #
+#  Xray Auto-Installer (Fixed UUID)          #
 #============================================#
 
 set -euo pipefail
@@ -59,17 +59,26 @@ prompt() {
     local default="${2:-}"
     local value=""
 
-    while true; do
-        if [[ -n "$default" ]]; then
-            read -rp "$(echo -e "${BLU}${prompt_text}${NC} [${default}]: ")" value || true
-            value="${value:-$default}"
-        else
-            read -rp "$(echo -e "${BLU}${prompt_text}${NC}: ")" value || true
-        fi
+    if [[ -n "$default" ]]; then
+        read -rp "$(echo -e "${BLU}${prompt_text}${NC} [${default}]: ")" value || true
+        value="${value:-$default}"
+    else
+        read -rp "$(echo -e "${BLU}${prompt_text}${NC}: ")" value || true
+    fi
 
-        [[ -n "$value" ]] && { echo "$value"; return 0; }
-        log_warn "Input cannot be empty."
-    done
+    echo "$value"
+}
+
+prompt_uuid() {
+    local value=""
+    read -rp "$(echo -e "${BLU}UUID (Enter for auto-generate)${NC}: ")" value || true
+
+    if [[ -z "$value" ]]; then
+        value="$(generate_uuid)"
+        log_info "Auto-generated UUID: ${value}"
+    fi
+
+    echo "$value"
 }
 
 prompt_yesno() {
@@ -159,7 +168,6 @@ setup_firewall() {
 
     for port in "${ports[@]}"; do
         ufw allow "${port}/tcp" 2>/dev/null || true
-        # Add UDP for specific ports if needed
         [[ "$port" == "8080" ]] && ufw allow "${port}/udp" 2>/dev/null || true
     done
 
@@ -213,13 +221,12 @@ obtain_letsencrypt_cert() {
 
     if [[ -s "$cert_file" && -s "$key_file" ]]; then
         log_info "Let's Encrypt certificate already exists."
-        echo "${cert_file}|${key_file}"
+        echo "${cert_file}|${key_path}"
         return 0
     fi
 
     log_info "Obtaining Let's Encrypt certificate for: ${domain}"
 
-    # Check if port 80 is available
     if ! prompt_yesno "This requires port 80 to be open. Continue?" "yes"; then
         die "Let's Encrypt requires port 80 to be open."
     fi
@@ -438,11 +445,7 @@ main() {
     [[ "${ws_path}" != /* ]] && ws_path="/${ws_path}"
 
     local uuid
-    uuid="$(prompt "UUID (leave empty for auto-generate)" "")"
-    if [[ -z "$uuid" ]]; then
-        uuid="$(generate_uuid)"
-        log_info "Generated UUID: ${uuid}"
-    fi
+    uuid="$(prompt_uuid)"
     is_valid_uuid "$uuid" || die "Invalid UUID format: ${uuid}"
 
     local server_address
@@ -469,7 +472,6 @@ main() {
             key_path="${certs##|*}"
             ;;
         2)
-            # Check if it's an IP address
             if [[ "$server_address" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
                 die "Let's Encrypt doesn't work with IP addresses. Use self-signed or provide a domain."
             fi
